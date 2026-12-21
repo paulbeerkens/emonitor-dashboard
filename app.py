@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import os
+import hmac
+import importlib.util
+import secrets
+from datetime import datetime, timezone
 import sqlite3
 from pathlib import Path
 
-from dotenv import load_dotenv
-from flask import Flask, jsonify, render_template, request
+from dotenv import dotenv_values, load_dotenv
+from flask import Flask, abort, flash, jsonify, redirect, render_template, request, session, url_for
 from waitress import serve
 
 from database import DashboardDatabase
@@ -23,6 +27,7 @@ def create_app(
   system_metrics: SystemMetrics | None = None,
 ) -> Flask:
   app = Flask(__name__)
+  app.secret_key = os.getenv("DASHBOARD_SECRET_KEY") or secrets.token_hex(32)
   configured_path = database_path or os.getenv(
     "EMONITOR_DATABASE_PATH", "../emonitor/db/emonitor.db"
   )
@@ -41,7 +46,36 @@ def create_app(
 
   @app.get("/")
   def dashboard():
-    return render_template("dashboard.html")
+    session.setdefault("csrf_token", secrets.token_urlsafe(32))
+    return render_template("dashboard.html", csrf_token=session["csrf_token"])
+
+  @app.post("/email/<kind>")
+  def send_email(kind):
+    token = session.get("csrf_token", "")
+    if not token or not hmac.compare_digest(token, request.form.get("csrf_token", "")):
+      abort(400)
+    if kind not in {"test", "report"}:
+      abort(404)
+    try:
+      collector_dir = Path(os.getenv("EMONITOR_APP_DIR", str(PROJECT_ROOT.parent / "emonitor"))).expanduser().resolve()
+      spec = importlib.util.spec_from_file_location("emonitor_notifications", collector_dir / "Notifications.py")
+      if spec is None or spec.loader is None:
+        raise RuntimeError("Collector notification module not found")
+      module = importlib.util.module_from_spec(spec)
+      spec.loader.exec_module(module)
+      config = {key: value for key, value in dotenv_values(collector_dir / ".env").items() if value is not None}
+      config.update(os.environ)
+      notifications = module.Notifications(database, config=config)
+      if kind == "test":
+        notifications.send_test()
+        flash(f"Test email sent to {notifications.recipient}.", "success")
+      else:
+        notifications.send_weekly_report(datetime.now(timezone.utc))
+        flash(f"Weekly report sent to {notifications.recipient}.", "success")
+    except Exception:
+      app.logger.exception("Could not send email")
+      flash("Could not send email. Check the collector SMTP settings and dashboard log.", "error")
+    return redirect(url_for("dashboard") + "#email-notifications")
 
   @app.get("/api/dashboard")
   def dashboard_data():

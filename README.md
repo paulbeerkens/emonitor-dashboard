@@ -96,3 +96,12 @@ minutes. Cost estimates add the bill-derived delivery and other usage-based rate
 configured by `COMED_VARIABLE_ADDON_CENTS_PER_KWH`; fixed charges are
 intentionally excluded.
 
+
+The Email section can send a test email or an immediate report for the past
+seven days. It uses the collector's `Notifications.py` and SMTP settings in
+`../emonitor/.env`; both repositories must include the email changes. Set
+`EMONITOR_APP_DIR` in the dashboard environment if the collector is elsewhere.
+The dashboard service account must be able to read the collector's `.env`.
+An immediate report does not affect the scheduled Sunday email. The dashboard
+has no login, so anyone with access to it can use the email buttons; restrict
+network access to trusted users.

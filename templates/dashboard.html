@@ -343,6 +343,21 @@
         </div>
         <div class="quality-days" id="quality-days"></div>
       </section>
+      <section class="panel email-panel" id="email-notifications" aria-labelledby="email-title">
+        <div class="section-heading compact">
+          <div><p class="eyebrow">Notifications</p><h2 id="email-title">Email</h2></div>
+          <p>Send a test or a report covering the past seven days.</p>
+        </div>
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% for category, message in messages %}
+            <p role="{{ 'alert' if category == 'error' else 'status' }}">{{ message }}</p>
+          {% endfor %}
+        {% endwith %}
+        <div class="email-actions">
+          <form method="post" action="{{ url_for('send_email', kind='test') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Send test email</button></form>
+          <form method="post" action="{{ url_for('send_email', kind='report') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Email report for the past week</button></form>
+        </div>
+      </section>
       <footer>Read-only dashboard · the collector remains the only database writer</footer>
     </main>
     <script src="{{ url_for('static', filename='dashboard.js') }}" defer></script>

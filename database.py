@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 import math
 import re
 import sqlite3
@@ -31,6 +32,17 @@ class DashboardDatabase:
     self.database_path = Path(database_path).expanduser().resolve()
     self.latitude = latitude
     self.longitude = longitude
+
+  def weekly_energy_summary(self, start, end):
+    with closing(self._connect()) as connection:
+      rows = connection.execute("""
+        SELECT u.id, COALESCE(m.name, 'Channel ' || u.id) AS name,
+               SUM(u.energy_wh) AS energy_wh, SUM(u.measured_seconds) / 3600.0 AS hours
+        FROM channel_usage u LEFT JOIN meta_data m ON m.id = u.id
+        WHERE u.period_start >= ? AND u.period_end <= ?
+        GROUP BY u.id, m.name ORDER BY energy_wh DESC
+      """, (start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat())).fetchall()
+    return [dict(row) for row in rows]
 
   def _connect(self) -> sqlite3.Connection:
     if not self.database_path.is_file():

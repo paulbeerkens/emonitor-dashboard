@@ -292,3 +292,9 @@ footer { padding: 24px 4px 0; color: #6c806f; font-size: .72rem; text-align: cen
   .donut-heading-actions p { text-align: left; }
 }
 
+
+.email-panel { margin-top: 20px; }
+.email-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+.email-actions button { cursor: pointer; border: 1px solid #83aa75; border-radius: 10px; padding: 10px 16px; background: #e8f4df; color: #173b29; font: inherit; font-weight: 700; }
+.email-actions button:hover { background: #d6ebcb; }
+.email-actions button:focus-visible { outline: 3px solid #287d53; outline-offset: 3px; }
