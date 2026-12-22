@@ -94,6 +94,15 @@ def render(start, end, rows, addon, prices=None):
   week_solar_seen = [False] * 14
   week_main_seconds = [0.] * 2
   circuits = {}
+  previous_circuits = {}
+  def add_circuit(target, row, energy):
+    c = target.setdefault(row['id'], dict(name=row['name'], energy=0., cost=0., priced=False, unpriced=False))
+    c['energy'] += energy
+    if row['market_price'] is None:
+      c['unpriced'] = True
+    else:
+      c['cost'] += energy * (float(row['market_price']) + addon) / 100
+      c['priced'] = True
   current = []
   for row in rows:
     t = datetime.fromisoformat(row['period_start']).astimezone(utc)
@@ -107,6 +116,8 @@ def render(start, end, rows, addon, prices=None):
     for i in range(2):
       if kind == 'main power' and contains(t, end-timedelta(weeks=2-i), end-timedelta(weeks=1-i)):
         week_main_seconds[i] += measured
+    if kind not in {'main power', 'solar panels'} and contains(t, start - timedelta(days=7), start) and finish <= start.astimezone(utc):
+      add_circuit(previous_circuits, row, energy)
     if not contains(t, start, end) or finish > end.astimezone(utc): continue
     current.append(row)
     idx = next((i for i in range(7) if contains(t, bounds[i], bounds[i+1])), None)
@@ -121,10 +132,7 @@ def render(start, end, rows, addon, prices=None):
     elif kind == 'solar panels':
       day['solar'] += energy; day['solar_seen'] = True
     else:
-      c = circuits.setdefault(row['id'], dict(name=name, energy=0., cost=0., priced=False, unpriced=False))
-      c['energy'] += energy
-      if row['market_price'] is None: c['unpriced'] = True
-      else: c['cost'] += energy*(float(row['market_price'])+addon)/100; c['priced'] = True
+      add_circuit(circuits, row, energy)
   if prices is None:
     prices = [dict(period_start=r['period_start'], price=r['market_price']) for r in current
               if r['name'].casefold() == 'main power' and r['market_price'] is not None]
@@ -205,8 +213,28 @@ def render(start, end, rows, addon, prices=None):
   selected_name = "Main Power"
   half=section(f'{selected_name} · half-hour power','CIRCUIT POWER HISTORY · PAST WEEK',image('circuit-power','Half-hour average watts for Main Power',slot_values)+dates()+f'<p style="font-size:12px;color:#60776a">Graph scale: 0–{max((v for v in slot_values if v is not None), default=0):.0f} W</p>'+'<p style="font-size:12px;color:#60776a">Each bar is the measured average power for one half-hour; gaps represent missing data. Main Power represents total measured usage.</p>')
   daily_section=section(f'{selected_name} · daily energy use','PAST SEVEN DAYS',image('circuit-daily','Daily energy for Main Power',[v if seen else None for v,seen in zip(selected_days,selected_seen)])+dates([v if seen else None for v,seen in zip(selected_days,selected_seen)])+'<p style="font-size:11px;color:#60776a">kWh per reporting day</p>')
-  table=''.join(f'<tr><td style="padding:9px;border-bottom:1px solid #e6efe2">{i+1}. {escape(c["name"])}</td><td align="right">{c["energy"]:.2f} kWh</td><td align="right">{(f"${c.get('cost'):.2f}" + (" (partial)" if c["unpriced"] else "")) if c["priced"] else "—"}</td><td align="right">{(max(0,c["energy"])/circuit_total*100 if circuit_total else 0):.1f}%</td></tr>' for i,(_,c) in enumerate(ranked[:20]))
-  top20=section('Top 20 circuits by energy','LAST SEVEN DAYS',f'<table width="100%" style="font-size:13px"><tr style="color:#60776a"><th align="left">Circuit</th><th align="right">Energy</th><th align="right">Variable cost</th><th align="right">Share</th></tr>{table or "<tr><td>No circuit data available.</td></tr>"}</table>')
+  def ranking_table(entries, total):
+    table = ''.join(
+      f'<tr><td style="padding:5px 3px;border-bottom:1px solid #e6efe2">{i+1}. {escape(c["name"])}</td>'
+      f'<td align="right" style="white-space:nowrap">{c["energy"]:.1f} kWh</td>'
+      f'<td align="right" style="white-space:nowrap">{(f"${c.get('cost'):.2f}" + ("*" if c["unpriced"] else "")) if c["priced"] else "—"}</td>'
+      f'<td align="right">{(max(0,c["energy"])/total*100 if total else 0):.1f}%</td></tr>'
+      for i, (_, c) in enumerate(entries[:20])
+    )
+    return ('<table width="100%" style="font-size:11px;border-collapse:collapse">'
+            '<tr style="color:#60776a"><th align="left">Circuit</th><th align="right">Energy</th>'
+            '<th align="right">Variable cost</th><th align="right">Share</th></tr>' +
+            (table or '<tr><td colspan="4" style="padding:10px">No circuit data available.</td></tr>') + '</table>')
+  previous_ranked = sorted(previous_circuits.items(), key=lambda item: item[1]['energy'], reverse=True)
+  previous_total = sum(max(0, c['energy']) for _, c in previous_ranked)
+  ranking_columns = (f'<table role="presentation" width="100%" style="table-layout:fixed" cellspacing="0"><tr>'
+                     f'<td width="50%" valign="top" style="padding-right:8px"><h3 style="font-size:15px">This week</h3>'
+                     f'{ranking_table(ranked, circuit_total)}</td>'
+                     f'<td width="50%" valign="top" style="padding-left:8px"><h3 style="font-size:15px">Last week</h3>'
+                     f'{ranking_table(previous_ranked, previous_total)}</td></tr></table>'
+                     f'<p style="font-size:11px;color:#60766a">* Partial cost: some price data is missing. '
+                     f'Shares use each week’s total branch-circuit energy.</p>')
+  top20 = section('Top 20 circuits by energy', 'WEEKLY COMPARISON', ranking_columns)
   prices=[p for day in price_daily for p in day]
   price_stats=f'Min {min(prices):.2f} ¢ · Average {sum(prices)/len(prices):.2f} ¢ · Max {max(prices):.2f} ¢ / kWh' if prices else 'Price data unavailable'
   price_rows=''.join(f'<tr><td style="padding:5px">{price_dates[i]:%a %b %d}</td><td align="right">{min(day):.2f} / {sum(day)/len(day):.2f} / {max(day):.2f}</td></tr>' for i,day in enumerate(price_daily) if day)
@@ -219,6 +247,6 @@ def render(start, end, rows, addon, prices=None):
   quality_section=section('Missing readings','DATA QUALITY · MAIN POWER',f'<table width="100%" cellspacing="6"><tr>{"".join(quality)}</tr></table>')
   note=f'All graphs use completed periods fully within each reporting window. Days and weeks end at the report time. Missing readings are not estimated. Costs use matching half-hour ComEd prices plus {addon:g} ¢/kWh and exclude fixed charges; partial means some prices are missing. Solar comparisons and rankings reflect recorded data and may be incomplete.'
   html=f'<!doctype html><html><body style="margin:0;background:#edf6dc;font-family:Arial,sans-serif;color:#17342a"><table role="presentation" width="100%"><tr><td align="center"><table role="presentation" width="100%" style="max-width:1000px">{intro}{top}{solar_pair}{share}{half}{daily_section}{top20}{prices_section}{quality_section}<tr><td style="padding:20px;font-size:12px;color:#60766b">{escape(note)}</td></tr></table></td></tr></table></body></html>'
-  text=f'EMonitor weekly energy report\n{period}\nMain Power: {val(main,main_seen)}\nSolar: {val(solar,solar_seen)}\nEstimated variable cost: {coststr}\n\nTop circuits:\n'+'\n'.join(f'{c["name"]}: {c["energy"]:.2f} kWh' for _,c in ranked[:20])+f'\n\nSolar: {comparison}\nComEd: {price_stats}\n\n{note}'
+  text=f'EMonitor weekly energy report\n{period}\nMain Power: {val(main,main_seen)}\nSolar: {val(solar,solar_seen)}\nEstimated variable cost: {coststr}\n\nTop circuits:\n'+'\n'.join(f'{c["name"]}: {c["energy"]:.2f} kWh' for _,c in ranked[:20])+'\n\nLast week top circuits:\n'+'\n'.join(f'{c["name"]}: {c["energy"]:.2f} kWh' for _,c in previous_ranked[:20])+f'\n\nSolar: {comparison}\nComEd: {price_stats}\n\n{note}'
   if not current: text += '\nNo completed energy periods were recorded.'
   return text, html, images

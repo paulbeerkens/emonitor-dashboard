@@ -145,3 +145,19 @@ def test_history_uses_main_power_and_donut_includes_only_top_twenty(monkeypatch)
   section = html.split("Where the circuits used energy", 1)[1].split("CIRCUIT POWER HISTORY", 1)[0]
   assert "Circuit 19" in section and "Circuit 20" not in section
   assert "shares of these circuits" in section
+
+
+def test_weekly_rankings_compare_separate_periods_and_price_coverage():
+  from WeeklyReport import render
+  end = datetime(2026, 12, 21, tzinfo=timezone.utc)
+  start = end - timedelta(days=7)
+  def row(when, name, energy, price):
+    return {"period_start": when.isoformat(), "period_end": (when + timedelta(minutes=30)).isoformat(), "id": 5, "name": name, "energy_wh": energy, "measured_seconds": 1800, "market_price": price}
+  rows = [row(start + timedelta(days=1), "This week circuit", 2000, 5),
+          row(start - timedelta(days=1), "Last week circuit", 1000, None)]
+  text, html, _ = render(start, end, rows, 5, [])
+  rankings = html.split("Top 20 circuits by energy", 1)[1].split("ComEd real-time prices", 1)[0]
+  assert rankings.index("This week circuit") < rankings.index("Last week") < rankings.index("Last week circuit")
+  assert "2.0 kWh" in rankings and "1.0 kWh" in rankings
+  assert "$0.20" in rankings and "100.0%" in rankings
+  assert "Last week top circuits:\nLast week circuit: 1.00 kWh" in text
