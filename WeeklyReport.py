@@ -144,22 +144,24 @@ def render(start, end, rows, addon, prices=None):
   cost = sum(d['cost'] for d in days)
   labels = [f"{bounds[i]:%a %b %d}–{bounds[i+1]:%a %b %d}" for i in range(7)]
   values = lambda key, seen: [d[key] if d[seen] else None for d in days]
-  selected = ranked[0] if ranked else None
-  selected_rows = sorted([r for r in current if selected and r['id'] == selected[0]], key=lambda r:r['period_start'])
+  selected_rows = sorted([r for r in current if r['name'].casefold() == 'main power'], key=lambda r:r['period_start'])
+  top_circuits = ranked[:20]
+  top_circuit_total = sum(max(0, c['energy']) for _, c in top_circuits)
   # Fixed half-hour slots preserve gaps and the true weekly time axis, including DST transitions.
   slots = int(seconds(start,end) // 1800)
   slot_values = [None] * slots
   for row in selected_rows:
     offset = int((datetime.fromisoformat(row['period_start']).astimezone(utc) - start.astimezone(utc)).total_seconds() // 1800)
     if 0 <= offset < slots:
-      slot_values[offset] = float(row['energy_wh']) * 3600 / float(row['measured_seconds']) if row['measured_seconds'] else None
+      if row['measured_seconds']:
+        slot_values[offset] = (slot_values[offset] or 0) + float(row['energy_wh']) * 3600 / float(row['measured_seconds'])
   selected_days = [0.] * 7; selected_seen = [False] * 7
   for row in selected_rows:
     t = datetime.fromisoformat(row['period_start']).astimezone(utc)
     for i in range(7):
       if contains(t,bounds[i],bounds[i+1]): selected_days[i] += float(row['energy_wh'])/1000; selected_seen[i]=True; break
   images = {'solar-days':bars(values('solar','solar_seen'),ORANGE), 'solar-weeks':bars([v if seen else None for v,seen in zip(week_solar,week_solar_seen)],ORANGE),
-            'donut':donut([c['energy'] for _,c in ranked]), 'circuit-power':bars(slot_values),
+            'donut':donut([c['energy'] for _,c in top_circuits]), 'circuit-power':bars(slot_values),
             'circuit-daily':bars([v if s else None for v,s in zip(selected_days,selected_seen)]),
             'price-days':price_chart(price_daily)}
   def image(cid, alt, vals=None):
@@ -186,14 +188,23 @@ def render(start, end, rows, addon, prices=None):
     comparison=f'This week {week_solar[-1]:.2f} kWh · Previous week {week_solar[-2]:.2f} kWh · Change {diff:+.2f} kWh' + (f' ({diff/week_solar[-2]*100:+.1f}%)' if week_solar[-2] else ' (percentage unavailable)')
   best=max((i for i,x in enumerate(week_solar_seen) if x), key=lambda i:week_solar[i], default=None)
   best_text=f'{week_solar[best]:.2f} kWh · week ending {weeks[best+1]:%b %d}' if best is not None else 'Unavailable'
-  solar_section=section('Solar production','PAST WEEK',image('solar-days','Solar production by reporting day',values('solar','solar_seen'))+dates(values('solar','solar_seen'))+'<p style="font-size:11px;color:#60776a">kWh per reporting day</p>'+f'<p style="font-size:13px;color:#60776a">{comparison}</p>')
-  solar_history=section('Solar production history','LAST 14 REPORTING WEEKS',image('solar-weeks','Solar production by reporting week',[v if seen else None for v,seen in zip(week_solar,week_solar_seen)])+f'<p style="font-size:13px;color:#60776a">Oldest ← 14 weeks → Latest<br><b>Best recorded week shown:</b> {best_text}</p>')
-  legend=''.join(f'<tr><td style="padding:5px;color:#{COLORS[i%len(COLORS)][0]:02x}{COLORS[i%len(COLORS)][1]:02x}{COLORS[i%len(COLORS)][2]:02x}">●</td><td>{escape(c["name"])}</td><td align="right">{c["energy"]:.2f} kWh &nbsp; <b>{(max(0,c["energy"])/circuit_total*100 if circuit_total else 0):.1f}%</b></td></tr>' for i,(_,c) in enumerate(ranked))
-  solar_pair = '<tr><td><table role="presentation" width="100%" cellspacing="8"><tr><td width="50%" valign="top"><table width="100%">' + solar_section + '</table></td><td width="50%" valign="top"><table width="100%">' + solar_history + '</table></td></tr></table></td></tr>'
-  share=section('Where the circuits used energy','PAST SEVEN DAYS',f'<table width="100%"><tr><td width="38%">{image("donut","Donut chart of branch-circuit energy shares")}</td><td><table width="100%" style="font-size:13px">{legend or "<tr><td>No circuit data available.</td></tr>"}</table></td></tr></table>')
-  selected_name=escape(selected[1]['name']) if selected else 'No circuit data'
-  half=section(f'{selected_name} · half-hour power','CIRCUIT POWER HISTORY · PAST WEEK',image('circuit-power','Half-hour average watts for the highest-energy circuit',slot_values)+dates()+f'<p style="font-size:12px;color:#60776a">Graph scale: 0–{max((v for v in slot_values if v is not None), default=0):.0f} W</p>'+'<p style="font-size:12px;color:#60776a">Each bar is the measured average power for one half-hour; gaps represent missing data. The highest-energy branch circuit is selected.</p>')
-  daily_section=section(f'{selected_name} · daily energy use','PAST SEVEN DAYS',image('circuit-daily','Daily energy for the highest-energy circuit',[v if seen else None for v,seen in zip(selected_days,selected_seen)])+dates([v if seen else None for v,seen in zip(selected_days,selected_seen)])+'<p style="font-size:11px;color:#60776a">kWh per reporting day</p>')
+  solar_left = image('solar-days','Solar production by reporting day',values('solar','solar_seen')) + dates(values('solar','solar_seen')) + '<p style="font-size:11px;color:#60766a">kWh per reporting day</p>' + f'<p style="font-size:13px;color:#60766a">{comparison}</p>'
+  solar_right = image('solar-weeks','Solar production by reporting week',[v if seen else None for v,seen in zip(week_solar,week_solar_seen)]) + f'<p style="font-size:13px;color:#60766a">Oldest ← 14 weeks → Latest<br><b>Best recorded week shown:</b> {best_text}</p>'
+  def solar_card(kicker, title, body):
+    return f'<td width="50%" valign="top" style="background:white;border:1px solid #d7e8cc;border-radius:20px;padding:22px"><p style="font-size:11px;letter-spacing:1.5px;color:#60a83b;font-weight:bold;margin:0 0 7px">{kicker}</p><h2 style="font-size:21px;margin:0 0 14px">{title}</h2>{body}</td>'
+  solar_pair = '<tr><td><table role="presentation" width="100%" cellspacing="8" style="table-layout:fixed"><tr>' + solar_card('PAST WEEK', 'Solar production', solar_left) + solar_card('LAST 14 REPORTING WEEKS', 'Solar production history', solar_right) + '</tr></table></td></tr>'
+  def legend_cell(index, item):
+    _, c = item
+    color = COLORS[index % len(COLORS)]
+    share = max(0, c['energy']) / top_circuit_total * 100 if top_circuit_total else 0
+    return f'<td style="padding:6px 4px;font-size:12px"><span style="color:rgb{color}">●</span> {escape(c["name"])}<br><span style="color:#60766a">{c["energy"]:.2f} kWh · {share:.1f}%</span></td>'
+  legend = ''
+  for i in range(0, len(top_circuits), 2):
+    legend += '<tr>' + legend_cell(i, top_circuits[i]) + (legend_cell(i+1, top_circuits[i+1]) if i+1 < len(top_circuits) else '<td></td>') + '</tr>'
+  share=section('Where the circuits used energy','PAST SEVEN DAYS',f'<table width="100%"><tr><td width="38%">{image("donut","Donut chart of top 20 branch-circuit energy shares")}</td><td><table width="100%" style="font-size:13px">{legend or "<tr><td>No circuit data available.</td></tr>"}</table><p style="font-size:11px;color:#60766a">Top 20 circuits; percentages are shares of these circuits.</p></td></tr></table>')
+  selected_name = "Main Power"
+  half=section(f'{selected_name} · half-hour power','CIRCUIT POWER HISTORY · PAST WEEK',image('circuit-power','Half-hour average watts for Main Power',slot_values)+dates()+f'<p style="font-size:12px;color:#60776a">Graph scale: 0–{max((v for v in slot_values if v is not None), default=0):.0f} W</p>'+'<p style="font-size:12px;color:#60776a">Each bar is the measured average power for one half-hour; gaps represent missing data. Main Power represents total measured usage.</p>')
+  daily_section=section(f'{selected_name} · daily energy use','PAST SEVEN DAYS',image('circuit-daily','Daily energy for Main Power',[v if seen else None for v,seen in zip(selected_days,selected_seen)])+dates([v if seen else None for v,seen in zip(selected_days,selected_seen)])+'<p style="font-size:11px;color:#60776a">kWh per reporting day</p>')
   table=''.join(f'<tr><td style="padding:9px;border-bottom:1px solid #e6efe2">{i+1}. {escape(c["name"])}</td><td align="right">{c["energy"]:.2f} kWh</td><td align="right">{(f"${c.get('cost'):.2f}" + (" (partial)" if c["unpriced"] else "")) if c["priced"] else "—"}</td><td align="right">{(max(0,c["energy"])/circuit_total*100 if circuit_total else 0):.1f}%</td></tr>' for i,(_,c) in enumerate(ranked[:20]))
   top20=section('Top 20 circuits by energy','LAST SEVEN DAYS',f'<table width="100%" style="font-size:13px"><tr style="color:#60776a"><th align="left">Circuit</th><th align="right">Energy</th><th align="right">Variable cost</th><th align="right">Share</th></tr>{table or "<tr><td>No circuit data available.</td></tr>"}</table>')
   prices=[p for day in price_daily for p in day]

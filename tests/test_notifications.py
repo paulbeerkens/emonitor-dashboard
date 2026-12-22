@@ -121,7 +121,27 @@ def test_graph_report_compares_weeks_and_independent_market_prices():
   text, html, images = render(start, end, rows, 7.0, prices)
   assert "Change +1.00 kWh (+50.0%)" in html
   assert "Min 8.00 ¢ · Average 8.00 ¢ · Max 8.00" in html
-  assert "Kitchen · half-hour power" in html
+  assert "Main Power · half-hour power" in html
   assert len(images) == 6 and all(data.startswith(b"\x89PNG") for data in images.values())
   assert all(f"cid:{name}" in html for name in images)
   assert "Kitchen: 1.00 kWh" in text
+
+
+def test_history_uses_main_power_and_donut_includes_only_top_twenty(monkeypatch):
+  import WeeklyReport
+  end = datetime(2026, 12, 21, tzinfo=timezone.utc)
+  start = end - timedelta(days=7)
+  timestamp = end - timedelta(days=1)
+  def row(channel, name, wh):
+    return {"period_start": timestamp.isoformat(), "period_end": (timestamp + timedelta(minutes=30)).isoformat(), "id": channel, "name": name, "energy_wh": wh, "measured_seconds": 1800, "market_price": 5}
+  rows = [row(1, "Main Power", 2000)] + [row(i + 2, f"Circuit {i:02}", 1000 - i) for i in range(25)]
+  chart_values = []
+  monkeypatch.setattr(WeeklyReport, "bars", lambda values, *args: chart_values.append(values) or b"png")
+  donut_values = []
+  monkeypatch.setattr(WeeklyReport, "donut", lambda values: donut_values.extend(values) or b"png")
+  _, html, _ = WeeklyReport.render(start, end, rows, 7)
+  assert max(v for v in chart_values[2] if v is not None) == 4000
+  assert len(donut_values) == 20
+  section = html.split("Where the circuits used energy", 1)[1].split("CIRCUIT POWER HISTORY", 1)[0]
+  assert "Circuit 19" in section and "Circuit 20" not in section
+  assert "shares of these circuits" in section
