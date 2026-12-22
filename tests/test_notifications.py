@@ -1,0 +1,127 @@
+from datetime import datetime, timedelta, timezone
+
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "emonitor"))
+from EMonitorDB import EMonitorDB as CollectorDB
+from database import DashboardDatabase
+from scheduler import NotificationDatabase
+
+
+def EMonitorDB(path):
+  writer = CollectorDB(path)
+  db = NotificationDatabase(DashboardDatabase(path), path.with_suffix('.json'))
+  db._connect = writer._connect
+  return db
+from Notifications import Notifications
+
+
+
+def test_outage_alerts_repeat_and_survive_restart(tmp_path, monkeypatch):
+  monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+  monkeypatch.setenv("SMTP_FROM", "sender@example.com")
+  db = EMonitorDB(tmp_path / "test.db")
+  notices = Notifications(db)
+  sent = []
+  monkeypatch.setattr(notices, "_send", lambda subject, body: sent.append(subject))
+  start = datetime(2026, 12, 21, 12, tzinfo=timezone.utc)
+  # Avoid an unrelated catch-up report.
+  db.set_notification_state("weekly_report", start)
+  notices.check(start + timedelta(minutes=29), None, start)
+  assert sent == []
+  notices.check(start + timedelta(minutes=30), None, start)
+  notices.check(start + timedelta(hours=6), None, start)
+  assert len(sent) == 1
+  notices = Notifications(db)
+  monkeypatch.setattr(notices, "_send", lambda subject, body: sent.append(subject))
+  notices.check(start + timedelta(hours=6, minutes=30), None, start)
+  assert len(sent) == 2
+  notices.check(start + timedelta(hours=7), start + timedelta(hours=7), start)
+  notices.check(start + timedelta(hours=7, minutes=30), start + timedelta(hours=7), start)
+  assert len(sent) == 3
+
+
+def test_weekly_report_once_and_retry_after_error(tmp_path, monkeypatch):
+  monkeypatch.setenv("SMTP_HOST", "smtp.example.com")
+  monkeypatch.setenv("SMTP_FROM", "sender@example.com")
+  db = EMonitorDB(tmp_path / "test.db")
+  notices = Notifications(db)
+  sent = []
+  def send(subject, body, html=None, images=None):
+    sent.append((subject, body, html))
+    if len(sent) == 1:
+      raise OSError("temporary")
+  monkeypatch.setattr(notices, "_send", send)
+  now = datetime(2026, 12, 21, 1, tzinfo=timezone.utc)  # Sunday 7pm Chicago
+  notices.check(now, now, now)
+  notices.check(now + timedelta(minutes=14), now, now)
+  assert len(sent) == 1
+  notices.check(now + timedelta(minutes=15), now, now)
+  notices.check(now + timedelta(minutes=16), now, now)
+  assert len(sent) == 2
+  assert "No completed energy periods" in sent[-1][1]
+
+
+def test_weekly_html_contains_daily_totals_cost_coverage_and_escaped_names(tmp_path):
+  db = EMonitorDB(tmp_path / "test.db")
+  with db._connect() as connection:
+    connection.executemany(
+      "INSERT INTO meta_data VALUES (?, ?, 0, 20, 120, 0)",
+      [(1, "Main Power"), (2, "Solar Panels"), (3, "Kitchen <script>")],
+    )
+    connection.executemany(
+      "INSERT INTO channel_usage VALUES (?, ?, ?, ?, 0, 0, 0, ?, 1, 100)",
+      [
+        ("2026-12-20T00:00:00+00:00", "2026-12-20T00:30:00+00:00", 1, 1000, 1800),
+        ("2026-12-20T00:00:00+00:00", "2026-12-20T00:30:00+00:00", 2, 500, 1800),
+        ("2026-12-20T00:00:00+00:00", "2026-12-20T00:30:00+00:00", 3, 300, 1800),
+        ("2026-12-20T00:30:00+00:00", "2026-12-20T01:00:00+00:00", 1, 1000, 1800),
+      ],
+    )
+    connection.execute("INSERT INTO comed_half_hour_prices VALUES (?, ?, 10, 1, 10, 1, ?)",
+                       ("2026-12-20T00:00:00+00:00", "2026-12-20T00:30:00+00:00", "2026-12-20T01:00:00+00:00"))
+  notices = Notifications(db, {"SMTP_HOST": "smtp.example.com", "SMTP_FROM": "sender@example.com", "COMED_VARIABLE_ADDON_CENTS_PER_KWH": "5"})
+  sent = []
+  notices._send = lambda subject, text, html, images: sent.append((subject, text, html))
+  notices.send_weekly_report(datetime(2026, 12, 21, 1, tzinfo=timezone.utc))
+  _, text, html = sent[0]
+  assert "2.00 kWh" in html and "0.50 kWh" in html
+  assert "$0.15 (partial)" in html
+  assert "0.6% coverage" in html
+  assert "Kitchen &lt;script&gt;" in html and "Kitchen <script>" not in html
+  assert "Kitchen <script>" in text
+  assert "Dec 13, 2026" in html and "Dec 20, 2026" in html
+
+
+def test_html_email_has_plain_text_alternative(tmp_path, monkeypatch):
+  notices = Notifications(EMonitorDB(tmp_path / "test.db"), {"SMTP_HOST": "smtp.example.com", "SMTP_FROM": "sender@example.com", "SMTP_SECURITY": "none"})
+  messages = []
+  class FakeSMTP:
+    def __init__(self, *args, **kwargs): pass
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def send_message(self, message): messages.append(message)
+  monkeypatch.setattr("Notifications.smtplib.SMTP", FakeSMTP)
+  notices.send_weekly_report(datetime(2026, 12, 21, 1, tzinfo=timezone.utc))
+  message = messages[0]
+  assert message.get_content_type() == "multipart/alternative"
+  assert [part.get_content_type() for part in message.iter_parts()] == ["text/plain", "multipart/related"]
+  assert message.get_body(preferencelist=("html",)).get_content_type() == "text/html"
+
+
+def test_graph_report_compares_weeks_and_independent_market_prices():
+  from WeeklyReport import render
+  end = datetime(2026, 12, 21, 0, tzinfo=timezone.utc)
+  start = end - timedelta(days=7)
+  def row(days_ago, channel, name, wh):
+    timestamp = end - timedelta(days=days_ago)
+    return {"period_start": timestamp.isoformat(), "period_end": (timestamp + timedelta(minutes=30)).isoformat(), "id": channel, "name": name, "energy_wh": wh, "measured_seconds": 1800, "market_price": None}
+  rows = [row(2, 2, "Solar Panels", 3000), row(9, 2, "Solar Panels", 2000), row(2, 3, "Kitchen", 1000)]
+  prices = [{"period_start": (end - timedelta(days=1)).isoformat(), "price": 8.0}]
+  text, html, images = render(start, end, rows, 7.0, prices)
+  assert "Change +1.00 kWh (+50.0%)" in html
+  assert "Min 8.00 ¢ · Average 8.00 ¢ · Max 8.00" in html
+  assert "Kitchen · half-hour power" in html
+  assert len(images) == 6 and all(data.startswith(b"\x89PNG") for data in images.values())
+  assert all(f"cid:{name}" in html for name in images)
+  assert "Kitchen: 1.00 kWh" in text

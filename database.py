@@ -33,6 +33,33 @@ class DashboardDatabase:
     self.latitude = latitude
     self.longitude = longitude
 
+  def latest_sample_time(self):
+    with closing(self._connect()) as connection:
+      row = connection.execute("SELECT MAX(sampled_at_ms) AS latest FROM power_samples").fetchone()
+    return datetime.fromtimestamp(row["latest"] / 1000, timezone.utc) if row["latest"] is not None else None
+
+  def weekly_market_prices(self, start, end):
+    with closing(self._connect()) as connection:
+      rows = connection.execute("""
+        SELECT period_start, average_price_cents_per_kwh AS price
+        FROM comed_half_hour_prices WHERE period_start >= ? AND period_end <= ?
+        ORDER BY period_start
+      """, (start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat())).fetchall()
+    return [dict(row) for row in rows]
+
+  def weekly_report_data(self, start, end):
+    with closing(self._connect()) as connection:
+      rows = connection.execute("""
+        SELECT u.period_start, u.period_end, u.id, COALESCE(m.name, 'Channel ' || u.id) AS name,
+               u.energy_wh, u.measured_seconds,
+               p.average_price_cents_per_kwh AS market_price
+        FROM channel_usage u LEFT JOIN meta_data m ON m.id = u.id
+        LEFT JOIN comed_half_hour_prices p ON p.period_start = u.period_start
+        WHERE u.period_start >= ? AND u.period_end <= ?
+        ORDER BY u.period_start, u.id
+      """, (start.astimezone(timezone.utc).isoformat(), end.astimezone(timezone.utc).isoformat())).fetchall()
+      return [dict(row) for row in rows]
+
   def weekly_energy_summary(self, start, end):
     with closing(self._connect()) as connection:
       rows = connection.execute("""

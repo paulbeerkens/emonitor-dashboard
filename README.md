@@ -97,11 +97,16 @@ configured by `COMED_VARIABLE_ADDON_CENTS_PER_KWH`; fixed charges are
 intentionally excluded.
 
 
-The Email section can send a test email or an immediate report for the past
-seven days. It uses the collector's `Notifications.py` and SMTP settings in
-`../emonitor/.env`; both repositories must include the email changes. Set
-`EMONITOR_APP_DIR` in the dashboard environment if the collector is elsewhere.
-The dashboard service account must be able to read the collector's `.env`.
-An immediate report does not affect the scheduled Sunday email. The dashboard
-has no login, so anyone with access to it can use the email buttons; restrict
-network access to trusted users.
+The Email section sends test emails and on-demand weekly reports. Set SMTP_HOST,
+SMTP_FROM, SMTP_USERNAME and SMTP_PASSWORD in the dashboard `.env`; for Gmail
+use `smtp.gmail.com`, port 587, STARTTLS, and a Google app password. The optional
+`EMAIL_TO` defaults to paulbeerkens@gmail.com. The dashboard service sends
+outage alerts after 30 minutes and every
+six hours thereafter, and the weekly report Sunday at 7 p.m. Chicago time.
+Its state is stored in `var/notifications.json`, separately from the collector
+database. Restart the dashboard after changing `.env`:
+`sudo systemctl restart emonitor-dashboard`.
+
+The dashboard has no login; restrict network access to trusted users. The
+dashboard service must remain running for automatic email. On-demand emails
+do not change the scheduled report time.

@@ -4,18 +4,19 @@ from __future__ import annotations
 
 import os
 import hmac
-import importlib.util
 import secrets
 from datetime import datetime, timezone
 import sqlite3
 from pathlib import Path
 
-from dotenv import dotenv_values, load_dotenv
+from dotenv import load_dotenv
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, session, url_for
 from waitress import serve
 
+from Notifications import Notifications
 from database import DashboardDatabase
 from system_metrics import SystemMetrics
+from scheduler import start_scheduler
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -57,15 +58,10 @@ def create_app(
     if kind not in {"test", "report"}:
       abort(404)
     try:
-      collector_dir = Path(os.getenv("EMONITOR_APP_DIR", str(PROJECT_ROOT.parent / "emonitor"))).expanduser().resolve()
-      spec = importlib.util.spec_from_file_location("emonitor_notifications", collector_dir / "Notifications.py")
-      if spec is None or spec.loader is None:
-        raise RuntimeError("Collector notification module not found")
-      module = importlib.util.module_from_spec(spec)
-      spec.loader.exec_module(module)
-      config = {key: value for key, value in dotenv_values(collector_dir / ".env").items() if value is not None}
-      config.update(os.environ)
-      notifications = module.Notifications(database, config=config)
+      notifications = Notifications(database)
+      if not notifications.host or not notifications.sender:
+        flash("Email is not configured. Set SMTP_HOST and SMTP_FROM in the dashboard's .env file.", "error")
+        return redirect(url_for("dashboard") + "#email-notifications")
       if kind == "test":
         notifications.send_test()
         flash(f"Test email sent to {notifications.recipient}.", "success")
@@ -74,7 +70,7 @@ def create_app(
         flash(f"Weekly report sent to {notifications.recipient}.", "success")
     except Exception:
       app.logger.exception("Could not send email")
-      flash("Could not send email. Check the collector SMTP settings and dashboard log.", "error")
+      flash("Could not send email. Check the dashboard SMTP settings and dashboard log.", "error")
     return redirect(url_for("dashboard") + "#email-notifications")
 
   @app.get("/api/dashboard")
@@ -134,6 +130,7 @@ def create_app(
       app.logger.warning("Could not read circuit history: %s", error)
       return jsonify({"error": str(error)}), 503
 
+  app.extensions["dashboard_database"] = database
   return app
 
 
@@ -144,5 +141,10 @@ if __name__ == "__main__":
   host = os.getenv("DASHBOARD_HOST", "127.0.0.1")
   port = int(os.getenv("DASHBOARD_PORT", "5000"))
   print(f"eMonitor dashboard available at http://{host}:{port}", flush=True)
-  serve(app, host=host, port=port, threads=4)
+  stop_scheduler, scheduler_thread = start_scheduler(app.extensions["dashboard_database"])
+  try:
+    serve(app, host=host, port=port, threads=4)
+  finally:
+    stop_scheduler.set()
+    scheduler_thread.join(timeout=20)
 
