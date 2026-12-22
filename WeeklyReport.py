@@ -18,48 +18,67 @@ def _png(width, height, pixels):
   return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('!IIBBBBB', width, height, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 9)) + chunk(b'IEND', b'')
 
 
-def bars(values, color=GREEN, width=720, height=180):
+# A small bitmap font keeps labels in the same PNG as the grid for email clients.
+_DIGITS = {
+  '0': ('111','101','101','101','111'), '1': ('010','110','010','010','111'),
+  '2': ('111','001','111','100','111'), '3': ('111','001','111','001','111'),
+  '4': ('101','101','111','001','001'), '5': ('111','100','111','001','111'),
+  '6': ('111','100','111','101','111'), '7': ('111','001','010','010','010'),
+  '8': ('111','101','111','101','111'), '9': ('111','101','111','001','111'),
+  '-': ('000','000','111','000','000'), '.': ('000','000','000','000','010'),
+}
+
+
+def _chart_canvas(values, width, height):
   pixels = bytearray([255] * width * height * 3)
   def rect(x0, y0, x1, y1, rgb):
     for y in range(max(0, y0), min(height, y1)):
       for x in range(max(0, x0), min(width, x1)):
         i = (y * width + x) * 3
         pixels[i:i+3] = bytes(rgb)
-  for y in (25, 65, 105, 145):
-    rect(0, y, width, y + 1, (227, 236, 224))
-  present = [x for x in values if x is not None]
-  maximum = max([0] + present) or 1
-  minimum = min([0] + present)
-  span = maximum - minimum
-  zero = 25 + int(maximum / span * 140)
+  present = [float(v) for v in values if v is not None]
+  low = min([0] + present)
+  high = max([0] + present)
+  if high == low:
+    high = low + 1
+  def y(value):
+    return 25 + round((high - value) / (high - low) * 140)
+  for i in range(5):
+    value = high - (high-low)*i/4
+    yy = 25 + i*35
+    rect(72, yy, width, yy+1, (227,236,224))
+    label = f'{value:.1f}'
+    if label == '-0.0': label = '0.0'
+    x0 = 68 - len(label)*8
+    for index, char in enumerate(label):
+      for dy, line in enumerate(_DIGITS[char]):
+        for dx, dot in enumerate(line):
+          if dot == '1': rect(x0+index*8+dx*2, yy-5+dy*2, x0+index*8+dx*2+2, yy-5+dy*2+2, (95,118,105))
+  return pixels, rect, y
+
+
+def bars(values, color=GREEN, width=720, height=180):
+  pixels, rect, y = _chart_canvas(values, width, height)
+  plot_width = width - 72
   count = max(len(values), 1)
   for index, value in enumerate(values):
-    if value is None:
-      continue
-    x0 = int(index * width / count) + (2 if count < 30 else 0)
-    x1 = max(x0 + 1, int((index + 1) * width / count) - (2 if count < 30 else 0))
-    tip = 25 + int((maximum - value) / span * 140)
-    rect(x0, min(zero, tip), x1, max(zero, tip), color)
+    if value is None: continue
+    x0 = 72 + int(index * plot_width / count) + (2 if count < 30 else 0)
+    x1 = max(x0 + 1, 72 + int((index + 1) * plot_width / count) - (2 if count < 30 else 0))
+    rect(x0, min(y(0), y(value)), x1, max(y(0), y(value)), color)
   return _png(width, height, pixels)
 
 
 def price_chart(days, width=720, height=180):
-  pixels = bytearray([255] * width * height * 3)
-  def rect(x0, y0, x1, y1, color):
-    for y in range(max(0,y0),min(height,y1)):
-      for x in range(max(0,x0),min(width,x1)):
-        i=(y*width+x)*3; pixels[i:i+3]=bytes(color)
-  values=[p for day in days for p in day]
-  lo=min([0]+values); hi=max([0]+values) or 1
-  if hi == lo: hi=lo+1
-  def y(v): return 25+round((hi-v)/(hi-lo)*140)
-  for yy in (25,60,95,130,165): rect(0,yy,width,yy+1,(227,236,224))
+  values = [value for day in days for value in day]
+  pixels, rect, y = _chart_canvas(values, width, height)
   for i, day in enumerate(days):
     if not day: continue
-    x=round((i+.5)*width/7); avg=sum(day)/len(day)
-    rect(x-3,y(max(day)),x+4,y(min(day))+1,(52,139,153))
-    rect(x-17,y(avg)-4,x+18,y(avg)+5,(35,104,119))
-  return _png(width,height,pixels)
+    x = 72 + round((i+.5)*(width-72)/7)
+    avg = sum(day)/len(day)
+    rect(x-3, y(max(day)), x+4, y(min(day))+1, (52,139,153))
+    rect(x-17, y(avg)-4, x+18, y(avg)+5, (35,104,119))
+  return _png(width, height, pixels)
 
 
 def donut(values, width=280):
@@ -173,14 +192,9 @@ def render(start, end, rows, addon, prices=None):
             'circuit-daily':bars([v if s else None for v,s in zip(selected_days,selected_seen)]),
             'price-days':price_chart(price_daily)}
   def image(cid, alt, vals=None):
-    img = f'<img src="cid:{cid}" alt="{escape(alt, quote=True)}" title="{escape(alt, quote=True)}" width="100%" style="display:block;width:100%;height:auto;max-width:720px">'
-    if vals is None: return img
-    present = [v for v in vals if v is not None]
-    high = max([0]+present) or 1; low = min([0]+present)
-    axis = '<table height="100%" style="height:100%;width:100%;font-size:10px;color:#718377">' + ''.join(f'<tr><td align="right">{high-(high-low)*i/4:.1f}</td></tr>' for i in range(5)) + '</table>'
-    return f'<table role="presentation" width="100%" cellspacing="0"><tr><td width="42" valign="top">{axis}</td><td>{img}</td></tr></table>' 
+    return f'<img src="cid:{cid}" alt="{escape(alt, quote=True)}" title="{escape(alt, quote=True)}" width="100%" style="display:block;width:100%;height:auto;max-width:720px">'
   def section(title, kicker, body): return f'<tr><td style="padding:10px 0"><table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:white;border:1px solid #d7e8cc;border-radius:20px"><tr><td style="padding:22px"><p style="font-size:11px;letter-spacing:1.5px;color:#60a83b;font-weight:bold;margin:0 0 7px">{kicker}</p><h2 style="font-size:21px;margin:0 0 14px">{title}</h2>{body}</td></tr></table></td></tr>'
-  def dates(vals=None): return '<table width="100%" style="table-layout:fixed;font-size:10px;color:#718377"><tr>'+''.join(f'<td align="center">{bounds[i]:%a}<br>{bounds[i]:%b %d}'+(f'<br>{vals[i]:.1f}' if vals and vals[i] is not None else '')+'</td>' for i in range(7))+'</tr></table>'
+  def dates(vals=None): return '<table width="90%" align="right" style="table-layout:fixed;font-size:10px;color:#718377"><tr>'+''.join(f'<td align="center">{bounds[i]:%a}<br>{bounds[i]:%b %d}'+(f'<br>{vals[i]:.1f}' if vals and vals[i] is not None else '')+'</td>' for i in range(7))+'</tr></table>'
   def stat(label,value): return f'<td style="padding:14px;background:#edf6df;border-radius:12px"><span style="font-size:11px;color:#60776a">{label}</span><br><b style="font-size:21px">{value}</b></td>'
   def val(value, seen): return f'{value:.2f} kWh' if seen else 'Unavailable'
   period=f'{start:%b %d, %Y %I:%M %p %Z} – {end:%b %d, %Y %I:%M %p %Z}'
@@ -238,7 +252,7 @@ def render(start, end, rows, addon, prices=None):
   prices=[p for day in price_daily for p in day]
   price_stats=f'Min {min(prices):.2f} ¢ · Average {sum(prices)/len(prices):.2f} ¢ · Max {max(prices):.2f} ¢ / kWh' if prices else 'Price data unavailable'
   price_rows=''.join(f'<tr><td style="padding:5px">{price_dates[i]:%a %b %d}</td><td align="right">{min(day):.2f} / {sum(day)/len(day):.2f} / {max(day):.2f}</td></tr>' for i,day in enumerate(price_daily) if day)
-  prices_section=section('ComEd real-time prices','WEEKLY MARKET PRICE · CENTS/KWH',f'<p><b>{price_stats}</b></p>'+image('price-days','Daily minimum, average, and maximum ComEd market price',prices)+('<table width="100%" style="table-layout:fixed;font-size:10px;color:#718377"><tr>'+''.join(f'<td align="center">{d:%a}<br>{d:%b %d}</td>' for d in price_dates)+'</tr></table>')+f'<p style="font-size:12px;color:#60776a">Seven completed local calendar days, midnight to midnight. Each line shows the daily minimum and maximum half-hour price, with the dark mark at the average; excluding delivery charges. Prices are independent of monitor readings.</p><table width="100%" style="font-size:12px">{price_rows}</table>')
+  prices_section=section('ComEd real-time prices','WEEKLY MARKET PRICE · CENTS/KWH',f'<p><b>{price_stats}</b></p>'+image('price-days','Daily minimum, average, and maximum ComEd market price',prices)+('<table width="90%" align="right" style="table-layout:fixed;font-size:10px;color:#718377"><tr>'+''.join(f'<td align="center">{d:%a}<br>{d:%b %d}</td>' for d in price_dates)+'</tr></table>')+f'<p style="font-size:12px;color:#60776a">Seven completed local calendar days, midnight to midnight. Each line shows the daily minimum and maximum half-hour price, with the dark mark at the average; excluding delivery charges. Prices are independent of monitor readings.</p><table width="100%" style="font-size:12px">{price_rows}</table>')
   quality=[]
   for i,label in enumerate(['Previous week','This week']):
     a,b=end-timedelta(weeks=2-i),end-timedelta(weeks=1-i)

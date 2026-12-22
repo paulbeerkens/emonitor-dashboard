@@ -161,3 +161,14 @@ def test_weekly_rankings_compare_separate_periods_and_price_coverage():
   assert "2.0 kWh" in rankings and "1.0 kWh" in rankings
   assert "$0.20" in rankings and "100.0%" in rankings
   assert "Last week top circuits:\nLast week circuit: 1.00 kWh" in text
+
+
+def test_chart_axis_uses_same_coordinates_for_labels_grid_and_values():
+  from WeeklyReport import _chart_canvas
+  pixels, _, y = _chart_canvas([0, 100], 720, 180)
+  assert y(100) == 25 and y(0) == 165
+  for coordinate in (25, 60, 95, 130, 165):
+    offset = (coordinate * 720 + 75) * 3
+    assert tuple(pixels[offset:offset + 3]) == (227, 236, 224)
+  _, _, y = _chart_canvas([-5, 15], 720, 180)
+  assert y(15) == 25 and y(0) == 130 and y(-5) == 165
